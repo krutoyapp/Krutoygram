@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 
 const enc = new TextEncoder();
+const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const hex = (b) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
 const unhex = (h) => new Uint8Array(h.match(/../g).map((x) => parseInt(x, 16)));
 const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { "content-type": "application/json" } });
@@ -32,6 +33,8 @@ export class Hub extends DurableObject {
     this.sql.exec("CREATE TABLE IF NOT EXISTS msgs(id INTEGER PRIMARY KEY AUTOINCREMENT, a INTEGER, b INTEGER, from_id INTEGER, text TEXT, ts INTEGER, read INTEGER DEFAULT 0)");
     this.sql.exec("CREATE INDEX IF NOT EXISTS msgs_ab ON msgs(a, b)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS media(id INTEGER PRIMARY KEY AUTOINCREMENT, owner INTEGER, kind TEXT, mime TEXT, data BLOB, ts INTEGER)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS push(endpoint TEXT PRIMARY KEY, user_id INTEGER)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT)");
     for (const q of ["ALTER TABLE msgs ADD COLUMN kind TEXT DEFAULT ''", "ALTER TABLE msgs ADD COLUMN media_id INTEGER DEFAULT 0", "ALTER TABLE msgs ADD COLUMN dur INTEGER DEFAULT 0", "ALTER TABLE users ADD COLUMN avatar INTEGER DEFAULT 0"]) {
       try { this.sql.exec(q); } catch {}
     }
@@ -74,6 +77,7 @@ export class Hub extends DurableObject {
       if (!uid) return new Response("Unauthorized", { status: 401 });
       const pair = new WebSocketPair();
       this.ctx.acceptWebSocket(pair[1], [String(uid)]);
+      pair[1].serializeAttachment({ fg: true });
       return new Response(null, { status: 101, webSocket: pair[0] });
     }
     try {
@@ -110,6 +114,17 @@ export class Hub extends DurableObject {
     const uid = this.auth(req, url);
     if (!uid) return json({ error: "Нужно войти" }, 401);
 
+    if (p === "/api/push-key") return json({ key: (await this.vapid()).pub });
+    if (p === "/api/push" && req.method === "POST") {
+      const ep = String(body.endpoint || "");
+      if (!ep.startsWith("https://")) return json({ error: "Плохой адрес" }, 400);
+      if (body.off) this.sql.exec("DELETE FROM push WHERE endpoint=? AND user_id=?", ep, uid);
+      else {
+        this.sql.exec("INSERT OR REPLACE INTO push(endpoint, user_id) VALUES(?, ?)", ep, uid);
+        this.sql.exec("INSERT OR REPLACE INTO kv(k, v) VALUES('host', ?)", url.host);
+      }
+      return json({ ok: true });
+    }
     if (p === "/api/me" && req.method === "GET") return json(this.user(uid));
     if (p === "/api/me" && req.method === "PUT") {
       const name = String(body.name || "").trim().slice(0, 30);
@@ -152,6 +167,45 @@ export class Hub extends DurableObject {
     return json({ error: "Не найдено" }, 404);
   }
 
+  // Ключи для push-уведомлений создаются один раз и хранятся в базе
+  async vapid() {
+    if (this._v) return this._v;
+    let r = this.sql.exec("SELECT v FROM kv WHERE k='vapid'").toArray()[0];
+    if (!r) {
+      const kp = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+      const pub = b64u(await crypto.subtle.exportKey("raw", kp.publicKey));
+      const jwk = await crypto.subtle.exportKey("jwk", kp.privateKey);
+      r = { v: JSON.stringify({ pub, jwk }) };
+      this.sql.exec("INSERT OR REPLACE INTO kv(k, v) VALUES('vapid', ?)", r.v);
+    }
+    const o = JSON.parse(r.v);
+    const key = await crypto.subtle.importKey("jwk", o.jwk, { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
+    return (this._v = { pub: o.pub, key });
+  }
+
+  async jwt(aud, host) {
+    const v = await this.vapid();
+    const h = b64u(enc.encode(JSON.stringify({ typ: "JWT", alg: "ES256" })));
+    const c = b64u(enc.encode(JSON.stringify({ aud, exp: Math.floor(Date.now() / 1000) + 43200, sub: "https://" + host })));
+    const sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, v.key, enc.encode(h + "." + c));
+    return h + "." + c + "." + b64u(sig);
+  }
+
+  // Будим телефон пустым push-сигналом, текст «Новое сообщение» показывает service worker
+  async notify(to) {
+    const subs = this.sql.exec("SELECT endpoint FROM push WHERE user_id=?", to).toArray();
+    if (!subs.length) return;
+    const host = (this.sql.exec("SELECT v FROM kv WHERE k='host'").toArray()[0] || {}).v || "localhost";
+    const v = await this.vapid();
+    await Promise.all(subs.map(async (s) => {
+      try {
+        const aud = new URL(s.endpoint).origin;
+        const r = await fetch(s.endpoint, { method: "POST", headers: { Authorization: "vapid t=" + (await this.jwt(aud, host)) + ", k=" + v.pub, TTL: "86400", Urgency: "high" } });
+        if (r.status === 404 || r.status === 410) this.sql.exec("DELETE FROM push WHERE endpoint=?", s.endpoint);
+      } catch {}
+    }));
+  }
+
   store(id) {
     return this.env.STORE.get(this.env.STORE.idFromName("s" + (id % 4)));
   }
@@ -190,7 +244,7 @@ export class Hub extends DurableObject {
     return new Response(data, { headers });
   }
 
-  webSocketMessage(ws, raw) {
+  async webSocketMessage(ws, raw) {
     const uid = Number(this.ctx.getTags(ws)[0]);
     let d;
     try { d = JSON.parse(raw); } catch { return; }
@@ -210,6 +264,11 @@ export class Hub extends DurableObject {
       const msg = { id, from: uid, to, text, ts, read: 0, kind, media, dur };
       ws.send(JSON.stringify({ type: "sent", tmp: d.tmp, msg }));
       this.push(to, { type: "msg", msg, user: this.user(uid) });
+      if (!this.ctx.getWebSockets(String(to)).some((x) => (x.deserializeAttachment() || {}).fg)) {
+        try { await this.notify(to); } catch {}
+      }
+    } else if (d.type === "vis") {
+      ws.serializeAttachment({ fg: !!d.v });
     } else if (d.type === "typing") {
       this.push(to, { type: "typing", from: uid });
     } else if (d.type === "read") {
