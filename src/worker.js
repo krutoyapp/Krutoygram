@@ -152,6 +152,10 @@ export class Hub extends DurableObject {
     return json({ error: "Не найдено" }, 404);
   }
 
+  store(id) {
+    return this.env.STORE.get(this.env.STORE.idFromName("s" + (id % 4)));
+  }
+
   async upload(req, url) {
     const uid = this.auth(req, url);
     if (!uid) return json({ error: "Нужно войти" }, 401);
@@ -161,11 +165,17 @@ export class Hub extends DurableObject {
     if (!["img", "voice", "avatar"].includes(kind) || !okMime.includes(mime)) return json({ error: "Этот тип файла не поддерживается" }, 400);
     const buf = await req.arrayBuffer();
     if (!buf.byteLength || buf.byteLength > 1500000) return json({ error: "Файл слишком большой" }, 413);
-    const id = this.sql.exec("INSERT INTO media(owner, kind, mime, data, ts) VALUES(?, ?, ?, ?, ?) RETURNING id", uid, kind, mime, buf, Date.now()).one().id;
+    const id = this.sql.exec("INSERT INTO media(owner, kind, mime, ts) VALUES(?, ?, ?, ?) RETURNING id", uid, kind, mime, Date.now()).one().id;
+    try {
+      await this.store(id).put(id, buf);
+    } catch (e) {
+      this.sql.exec("DELETE FROM media WHERE id=?", id);
+      return json({ error: "Не удалось сохранить файл" }, 500);
+    }
     return json({ id });
   }
 
-  media(req, url, p) {
+  async media(req, url, p) {
     const uid = this.auth(req, url);
     if (!uid) return new Response("Unauthorized", { status: 401 });
     const id = Number(p.split("/").pop());
@@ -173,7 +183,11 @@ export class Hub extends DurableObject {
     if (!m) return new Response("Not found", { status: 404 });
     const ok = m.kind === "avatar" || m.owner === uid || this.sql.exec("SELECT 1 FROM msgs WHERE media_id=? AND (a=? OR b=?)", id, uid, uid).toArray().length > 0;
     if (!ok) return new Response("Forbidden", { status: 403 });
-    return new Response(m.data, { headers: { "content-type": m.mime, "cache-control": "private, max-age=31536000, immutable", "x-content-type-options": "nosniff" } });
+    const headers = { "content-type": m.mime, "cache-control": "private, max-age=31536000, immutable", "x-content-type-options": "nosniff" };
+    if (m.data) return new Response(m.data, { headers });
+    const data = await this.store(id).get(id);
+    if (!data) return new Response("Not found", { status: 404 });
+    return new Response(data, { headers });
   }
 
   webSocketMessage(ws, raw) {
@@ -205,5 +219,22 @@ export class Hub extends DurableObject {
 
   webSocketClose(ws, code) {
     try { ws.close(code); } catch {}
+  }
+}
+
+// Хранилище файлов: 4 отдельных базы (каждая до 1 ГБ на бесплатном плане)
+export class MediaStore extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS blobs(id INTEGER PRIMARY KEY, data BLOB)");
+  }
+
+  put(id, buf) {
+    this.ctx.storage.sql.exec("INSERT OR REPLACE INTO blobs(id, data) VALUES(?, ?)", id, buf);
+  }
+
+  get(id) {
+    const r = this.ctx.storage.sql.exec("SELECT data FROM blobs WHERE id=?", id).toArray()[0];
+    return r ? r.data : null;
   }
 }
