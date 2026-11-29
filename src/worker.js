@@ -4,7 +4,7 @@ const enc = new TextEncoder();
 const hex = (b) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
 const unhex = (h) => new Uint8Array(h.match(/../g).map((x) => parseInt(x, 16)));
 const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { "content-type": "application/json" } });
-const row = (m) => ({ id: m.id, from: m.from_id, text: m.text, ts: m.ts, read: m.read });
+const row = (m) => ({ id: m.id, from: m.from_id, text: m.text, ts: m.ts, read: m.read, kind: m.kind || "", media: m.media_id || 0, dur: m.dur || 0 });
 
 async function hashPw(pw, saltHex) {
   const key = await crypto.subtle.importKey("raw", enc.encode(pw), "PBKDF2", false, ["deriveBits"]);
@@ -31,10 +31,14 @@ export class Hub extends DurableObject {
     this.sql.exec("CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, user_id INTEGER)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS msgs(id INTEGER PRIMARY KEY AUTOINCREMENT, a INTEGER, b INTEGER, from_id INTEGER, text TEXT, ts INTEGER, read INTEGER DEFAULT 0)");
     this.sql.exec("CREATE INDEX IF NOT EXISTS msgs_ab ON msgs(a, b)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS media(id INTEGER PRIMARY KEY AUTOINCREMENT, owner INTEGER, kind TEXT, mime TEXT, data BLOB, ts INTEGER)");
+    for (const q of ["ALTER TABLE msgs ADD COLUMN kind TEXT DEFAULT ''", "ALTER TABLE msgs ADD COLUMN media_id INTEGER DEFAULT 0", "ALTER TABLE msgs ADD COLUMN dur INTEGER DEFAULT 0", "ALTER TABLE users ADD COLUMN avatar INTEGER DEFAULT 0"]) {
+      try { this.sql.exec(q); } catch {}
+    }
   }
 
   user(id) {
-    const u = this.sql.exec("SELECT id, username, name, bio FROM users WHERE id=?", id).toArray()[0];
+    const u = this.sql.exec("SELECT id, username, name, bio, avatar FROM users WHERE id=?", id).toArray()[0];
     if (u) u.online = this.ctx.getWebSockets(String(id)).length > 0;
     return u;
   }
@@ -81,6 +85,8 @@ export class Hub extends DurableObject {
 
   async api(req, url) {
     const p = url.pathname;
+    if (p === "/api/media" && req.method === "POST") return this.upload(req, url);
+    if (p.startsWith("/api/media/")) return this.media(req, url, p);
     const body = req.method === "POST" || req.method === "PUT" ? await req.json().catch(() => ({})) : {};
 
     if (p === "/api/register") {
@@ -108,7 +114,9 @@ export class Hub extends DurableObject {
     if (p === "/api/me" && req.method === "PUT") {
       const name = String(body.name || "").trim().slice(0, 30);
       if (!name) return json({ error: "Введите имя" }, 400);
-      this.sql.exec("UPDATE users SET name=?, bio=? WHERE id=?", name, String(body.bio || "").slice(0, 70), uid);
+      let av = null;
+      if (body.avatar && this.sql.exec("SELECT 1 FROM media WHERE id=? AND owner=? AND kind='avatar'", Number(body.avatar), uid).toArray().length) av = Number(body.avatar);
+      this.sql.exec("UPDATE users SET name=?, bio=?, avatar=COALESCE(?, avatar) WHERE id=?", name, String(body.bio || "").slice(0, 70), av, uid);
       return json(this.user(uid));
     }
     if (p === "/api/search") {
@@ -127,7 +135,7 @@ export class Hub extends DurableObject {
         chats: rows.map((r) => ({
           user: this.user(r.peer),
           unread: r.unread,
-          last: row(this.sql.exec("SELECT id, from_id, text, ts, read FROM msgs WHERE id=?", r.last_id).one()),
+          last: row(this.sql.exec("SELECT id, from_id, text, ts, read, kind, media_id, dur FROM msgs WHERE id=?", r.last_id).one()),
         })),
       });
     }
@@ -137,11 +145,35 @@ export class Hub extends DurableObject {
       if (!u) return json({ error: "Пользователь не найден" }, 404);
       const a = Math.min(uid, peer), b = Math.max(uid, peer);
       const msgs = this.sql.exec(
-        "SELECT * FROM (SELECT id, from_id, text, ts, read FROM msgs WHERE a=? AND b=? ORDER BY id DESC LIMIT 200) ORDER BY id", a, b).toArray().map(row);
+        "SELECT * FROM (SELECT id, from_id, text, ts, read, kind, media_id, dur FROM msgs WHERE a=? AND b=? ORDER BY id DESC LIMIT 200) ORDER BY id", a, b).toArray().map(row);
       this.markRead(uid, peer);
       return json({ peer: u, msgs });
     }
     return json({ error: "Не найдено" }, 404);
+  }
+
+  async upload(req, url) {
+    const uid = this.auth(req, url);
+    if (!uid) return json({ error: "Нужно войти" }, 401);
+    const kind = url.searchParams.get("kind");
+    const mime = (req.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+    const okMime = kind === "voice" ? ["audio/mp4", "audio/webm", "audio/ogg", "audio/mpeg", "audio/aac", "audio/x-m4a"] : ["image/jpeg"];
+    if (!["img", "voice", "avatar"].includes(kind) || !okMime.includes(mime)) return json({ error: "Этот тип файла не поддерживается" }, 400);
+    const buf = await req.arrayBuffer();
+    if (!buf.byteLength || buf.byteLength > 1500000) return json({ error: "Файл слишком большой" }, 413);
+    const id = this.sql.exec("INSERT INTO media(owner, kind, mime, data, ts) VALUES(?, ?, ?, ?, ?) RETURNING id", uid, kind, mime, buf, Date.now()).one().id;
+    return json({ id });
+  }
+
+  media(req, url, p) {
+    const uid = this.auth(req, url);
+    if (!uid) return new Response("Unauthorized", { status: 401 });
+    const id = Number(p.split("/").pop());
+    const m = this.sql.exec("SELECT owner, kind, mime, data FROM media WHERE id=?", id).toArray()[0];
+    if (!m) return new Response("Not found", { status: 404 });
+    const ok = m.kind === "avatar" || m.owner === uid || this.sql.exec("SELECT 1 FROM msgs WHERE media_id=? AND (a=? OR b=?)", id, uid, uid).toArray().length > 0;
+    if (!ok) return new Response("Forbidden", { status: 403 });
+    return new Response(m.data, { headers: { "content-type": m.mime, "cache-control": "private, max-age=31536000, immutable", "x-content-type-options": "nosniff" } });
   }
 
   webSocketMessage(ws, raw) {
@@ -151,11 +183,17 @@ export class Hub extends DurableObject {
     const to = Number(d.to || d.with);
     if (d.type === "send") {
       const text = String(d.text || "").trim().slice(0, 4000);
-      if (!text || !this.user(to)) return;
+      let kind = "", media = 0, dur = 0;
+      if (d.media) {
+        const mm = this.sql.exec("SELECT kind FROM media WHERE id=? AND owner=?", Number(d.media), uid).toArray()[0];
+        if (!mm || (mm.kind !== "img" && mm.kind !== "voice")) return;
+        kind = mm.kind; media = Number(d.media); dur = Math.min(Math.max(Number(d.dur) || 0, 0), 600);
+      }
+      if ((!text && !media) || !this.user(to)) return;
       const ts = Date.now();
-      const id = this.sql.exec("INSERT INTO msgs(a, b, from_id, text, ts) VALUES(?, ?, ?, ?, ?) RETURNING id",
-        Math.min(uid, to), Math.max(uid, to), uid, text, ts).one().id;
-      const msg = { id, from: uid, to, text, ts, read: 0 };
+      const id = this.sql.exec("INSERT INTO msgs(a, b, from_id, text, ts, kind, media_id, dur) VALUES(?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+        Math.min(uid, to), Math.max(uid, to), uid, text, ts, kind, media, dur).one().id;
+      const msg = { id, from: uid, to, text, ts, read: 0, kind, media, dur };
       ws.send(JSON.stringify({ type: "sent", tmp: d.tmp, msg }));
       this.push(to, { type: "msg", msg, user: this.user(uid) });
     } else if (d.type === "typing") {
