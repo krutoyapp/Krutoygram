@@ -9,6 +9,14 @@ directory = "./public"
 name = "HUB"
 class_name = "Hub"
 
+[[durable_objects.bindings]]
+name = "STORE"
+class_name = "MediaStore"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Hub"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["MediaStore"]
