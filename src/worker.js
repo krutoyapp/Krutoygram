@@ -5,7 +5,7 @@ const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(
 const hex = (b) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
 const unhex = (h) => new Uint8Array(h.match(/../g).map((x) => parseInt(x, 16)));
 const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { "content-type": "application/json" } });
-const row = (m) => ({ id: m.id, from: m.from_id, text: m.text, ts: m.ts, read: m.read, kind: m.kind || "", media: m.media_id || 0, dur: m.dur || 0 });
+const row = (m) => ({ id: m.id, from: m.from_id, text: m.text, ts: m.ts, read: m.read, kind: m.kind || "", media: m.media_id || 0, dur: m.dur || 0, edited: m.edited || 0, deleted: m.deleted || 0 });
 
 async function hashPw(pw, saltHex) {
   const key = await crypto.subtle.importKey("raw", enc.encode(pw), "PBKDF2", false, ["deriveBits"]);
@@ -33,9 +33,10 @@ export class Hub extends DurableObject {
     this.sql.exec("CREATE TABLE IF NOT EXISTS msgs(id INTEGER PRIMARY KEY AUTOINCREMENT, a INTEGER, b INTEGER, from_id INTEGER, text TEXT, ts INTEGER, read INTEGER DEFAULT 0)");
     this.sql.exec("CREATE INDEX IF NOT EXISTS msgs_ab ON msgs(a, b)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS media(id INTEGER PRIMARY KEY AUTOINCREMENT, owner INTEGER, kind TEXT, mime TEXT, data BLOB, ts INTEGER)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS reactions(msg_id INTEGER, user_id INTEGER, emoji TEXT, PRIMARY KEY(msg_id, user_id))");
     this.sql.exec("CREATE TABLE IF NOT EXISTS push(endpoint TEXT PRIMARY KEY, user_id INTEGER)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT)");
-    for (const q of ["ALTER TABLE msgs ADD COLUMN kind TEXT DEFAULT ''", "ALTER TABLE msgs ADD COLUMN media_id INTEGER DEFAULT 0", "ALTER TABLE msgs ADD COLUMN dur INTEGER DEFAULT 0", "ALTER TABLE users ADD COLUMN avatar INTEGER DEFAULT 0"]) {
+    for (const q of ["ALTER TABLE msgs ADD COLUMN kind TEXT DEFAULT ''", "ALTER TABLE msgs ADD COLUMN media_id INTEGER DEFAULT 0", "ALTER TABLE msgs ADD COLUMN dur INTEGER DEFAULT 0", "ALTER TABLE users ADD COLUMN avatar INTEGER DEFAULT 0", "ALTER TABLE msgs ADD COLUMN reply_to INTEGER DEFAULT 0", "ALTER TABLE msgs ADD COLUMN edited INTEGER DEFAULT 0", "ALTER TABLE msgs ADD COLUMN deleted INTEGER DEFAULT 0"]) {
       try { this.sql.exec(q); } catch {}
     }
   }
@@ -150,7 +151,7 @@ export class Hub extends DurableObject {
         chats: rows.map((r) => ({
           user: this.user(r.peer),
           unread: r.unread,
-          last: row(this.sql.exec("SELECT id, from_id, text, ts, read, kind, media_id, dur FROM msgs WHERE id=?", r.last_id).one()),
+          last: row(this.sql.exec("SELECT id, from_id, text, ts, read, kind, media_id, dur, reply_to, edited, deleted FROM msgs WHERE id=?", r.last_id).one()),
         })),
       });
     }
@@ -160,11 +161,23 @@ export class Hub extends DurableObject {
       if (!u) return json({ error: "Пользователь не найден" }, 404);
       const a = Math.min(uid, peer), b = Math.max(uid, peer);
       const msgs = this.sql.exec(
-        "SELECT * FROM (SELECT id, from_id, text, ts, read, kind, media_id, dur FROM msgs WHERE a=? AND b=? ORDER BY id DESC LIMIT 200) ORDER BY id", a, b).toArray().map(row);
+        "SELECT * FROM (SELECT id, from_id, text, ts, read, kind, media_id, dur, reply_to, edited, deleted FROM msgs WHERE a=? AND b=? ORDER BY id DESC LIMIT 200) ORDER BY id", a, b).toArray().map((m) => this.rowx(m));
+      const rx = this.sql.exec("SELECT r.msg_id, r.user_id, r.emoji FROM reactions r JOIN msgs m ON m.id = r.msg_id WHERE m.a=? AND m.b=?", a, b).toArray();
+      for (const m of msgs) m.reactions = rx.filter((x) => x.msg_id === m.id).map((x) => ({ user: x.user_id, emoji: x.emoji }));
       this.markRead(uid, peer);
       return json({ peer: u, msgs });
     }
     return json({ error: "Не найдено" }, 404);
+  }
+
+  // Сообщение для клиента: добавляем цитату, если это ответ
+  rowx(m) {
+    const o = row(m);
+    if (m.reply_to) {
+      const r = this.sql.exec("SELECT from_id, text, kind, deleted FROM msgs WHERE id=?", m.reply_to).toArray()[0];
+      if (r) o.reply = { id: m.reply_to, from: r.from_id, text: r.deleted ? "Сообщение удалено" : r.text || (r.kind === "img" ? "Фото" : r.kind === "voice" ? "Голосовое" : "") };
+    }
+    return o;
   }
 
   // Ключи для push-уведомлений создаются один раз и хранятся в базе
@@ -259,14 +272,46 @@ export class Hub extends DurableObject {
       }
       if ((!text && !media) || !this.user(to)) return;
       const ts = Date.now();
-      const id = this.sql.exec("INSERT INTO msgs(a, b, from_id, text, ts, kind, media_id, dur) VALUES(?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
-        Math.min(uid, to), Math.max(uid, to), uid, text, ts, kind, media, dur).one().id;
-      const msg = { id, from: uid, to, text, ts, read: 0, kind, media, dur };
+      let replyId = Number(d.reply) || 0;
+      const lo = Math.min(uid, to), hi = Math.max(uid, to);
+      if (replyId && !this.sql.exec("SELECT 1 FROM msgs WHERE id=? AND a=? AND b=?", replyId, lo, hi).toArray().length) replyId = 0;
+      const id = this.sql.exec("INSERT INTO msgs(a, b, from_id, text, ts, kind, media_id, dur, reply_to) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+        lo, hi, uid, text, ts, kind, media, dur, replyId).one().id;
+      const msg = { ...this.rowx({ id, from_id: uid, text, ts, read: 0, kind, media_id: media, dur, reply_to: replyId, edited: 0, deleted: 0 }), to };
       ws.send(JSON.stringify({ type: "sent", tmp: d.tmp, msg }));
       this.push(to, { type: "msg", msg, user: this.user(uid) });
       if (!this.ctx.getWebSockets(String(to)).some((x) => (x.deserializeAttachment() || {}).fg)) {
         try { await this.notify(to); } catch {}
       }
+    } else if (["edit", "del", "react"].includes(d.type)) {
+      const m = this.sql.exec("SELECT id, a, b, from_id, kind, deleted FROM msgs WHERE id=?", Number(d.id)).toArray()[0];
+      if (!m || m.deleted || (m.a !== uid && m.b !== uid)) return;
+      const peer = m.a === uid ? m.b : m.a;
+      let ev;
+      if (d.type === "edit") {
+        const text = String(d.text || "").trim().slice(0, 4000);
+        if (m.from_id !== uid || m.kind || !text) return;
+        this.sql.exec("UPDATE msgs SET text=?, edited=1 WHERE id=?", text, m.id);
+        ev = { type: "edit", id: m.id, text };
+      } else if (d.type === "del") {
+        if (m.from_id !== uid) return;
+        this.sql.exec("UPDATE msgs SET deleted=1, text='', kind='', media_id=0 WHERE id=?", m.id);
+        this.sql.exec("DELETE FROM reactions WHERE msg_id=?", m.id);
+        ev = { type: "del", id: m.id };
+      } else {
+        const emoji = String(d.emoji || "");
+        if (!["👍", "❤️", "😂", "😮", "😢", "🔥"].includes(emoji)) return;
+        const cur = this.sql.exec("SELECT emoji FROM reactions WHERE msg_id=? AND user_id=?", m.id, uid).toArray()[0];
+        if (cur && cur.emoji === emoji) {
+          this.sql.exec("DELETE FROM reactions WHERE msg_id=? AND user_id=?", m.id, uid);
+          ev = { type: "react", id: m.id, user: uid, emoji: "" };
+        } else {
+          this.sql.exec("INSERT OR REPLACE INTO reactions(msg_id, user_id, emoji) VALUES(?, ?, ?)", m.id, uid, emoji);
+          ev = { type: "react", id: m.id, user: uid, emoji };
+        }
+      }
+      this.push(uid, ev);
+      this.push(peer, ev);
     } else if (d.type === "vis") {
       ws.serializeAttachment({ fg: !!d.v });
     } else if (d.type === "typing") {
