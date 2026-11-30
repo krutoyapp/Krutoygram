@@ -491,8 +491,10 @@ $("view").onclick=function(){this.hidden=true};
 var vv=window.visualViewport;
 function fit(){
   var st=document.documentElement.style,h=vv?vv.height:window.innerHeight,t=vv?vv.offsetTop:0,l=vv?vv.offsetLeft:0,wd=vv?vv.width:window.innerWidth;
-  st.setProperty("--vh",h+"px");st.setProperty("--vt",t+"px");st.setProperty("--vl",l+"px");st.setProperty("--vw",wd+"px");
-  document.documentElement.classList.toggle("kb",window.innerHeight-h>80);
+  var kb=window.innerHeight-h>80;
+  if(kb){st.setProperty("--vh",h+"px");st.setProperty("--vt",t+"px");st.setProperty("--vl",l+"px");st.setProperty("--vw",wd+"px")}
+  else{["--vh","--vt","--vl","--vw"].forEach(function(n){st.removeProperty(n)})}
+  document.documentElement.classList.toggle("kb",kb);
   if(document.activeElement===$("text")){var b=$("msgs");b.scrollTop=b.scrollHeight}
 }
 function fitSoon(){fit();setTimeout(fit,120);setTimeout(fit,350)}
