@@ -49,7 +49,7 @@ button{cursor:pointer}
 .hint{padding:16px;color:var(--muted);font-size:14px;text-align:center}
 .main{display:flex;flex-direction:column;min-height:0;min-width:0;background:linear-gradient(160deg,var(--c1),var(--c2))}
 .empty{margin:auto;background:rgba(0,0,0,.25);color:#fff;padding:4px 14px;border-radius:99px;font-size:14px}
-.chat{display:flex;flex-direction:column;flex:1;min-height:0}
+.chat{display:flex;flex-direction:column;flex:1;min-height:0;position:relative}
 .chat[hidden],.empty[hidden]{display:none}
 .top{display:flex;gap:12px;align-items:center;padding:6px 14px;background:var(--side);border-bottom:1px solid var(--line)}
 .top .av{width:42px;height:42px;font-size:17px}
@@ -96,10 +96,26 @@ button{cursor:pointer}
 .pav button{border:0;background:none;color:var(--accent);font-weight:500;padding:6px}
 .toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:rgba(0,0,0,.78);color:#fff;padding:8px 14px;border-radius:99px;font-size:14px;z-index:9}
 .card{max-height:100%;overflow-y:auto}
-#bar{flex-direction:column;align-items:stretch;gap:2px}
-.emo{display:flex;justify-content:space-around}
-.emo button{font-size:26px;padding:2px 6px}
-.acts2{display:flex;flex-wrap:wrap;justify-content:space-around}
+.m{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+.pop{position:absolute;inset:0;z-index:6;background:rgba(0,0,0,.22);animation:fade .15s ease-out}
+.pop[hidden]{display:none}
+.popbox{position:absolute;display:flex;flex-direction:column;gap:8px;width:max-content;transform-origin:var(--o,bottom left);animation:popin .2s cubic-bezier(.2,.9,.3,1.25)}
+.emo{display:flex;gap:2px;background:var(--bar);border-radius:99px;padding:6px 8px;box-shadow:0 4px 18px rgba(0,0,0,.28)}
+.emo button{font-size:28px;line-height:1;padding:3px 5px;border:0;background:none;border-radius:50%;animation:emo .3s backwards}
+.emo button:nth-child(1){animation-delay:.04s}
+.emo button:nth-child(2){animation-delay:.07s}
+.emo button:nth-child(3){animation-delay:.10s}
+.emo button:nth-child(4){animation-delay:.13s}
+.emo button:nth-child(5){animation-delay:.16s}
+.emo button:nth-child(6){animation-delay:.19s}
+.emo button:active{transform:scale(1.4)}
+.emo button.on{background:rgba(51,144,236,.3)}
+.acts2{display:flex;flex-direction:column;flex-wrap:nowrap;min-width:190px;background:var(--bar);border-radius:14px;overflow:hidden;box-shadow:0 4px 18px rgba(0,0,0,.28)}
+.acts2 button{border:0;background:none;text-align:left;padding:12px 16px;font-size:16px;font-weight:400;color:var(--text);border-radius:0}
+.acts2 button:active{background:var(--hover);transform:none}
+.acts2 #bDel{color:#e53935}
+@keyframes popin{from{opacity:0;transform:scale(.7)}}
+@keyframes emo{from{opacity:0;transform:translateY(12px) scale(.4)}}
 .m.dl .tx{font-style:italic;opacity:.65}
 .rxs{width:100%;display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}
 .rc{background:rgba(0,0,0,.08);border-radius:99px;padding:1px 8px;font-size:13px;cursor:pointer}
@@ -172,9 +188,11 @@ body.open .main{display:flex}
       </header>
       <div id="msgs" class="msgs"></div>
       <div id="rep" class="bar" hidden><span id="repT"></span><button id="repX">Отмена</button></div>
-      <div id="bar" class="bar" hidden>
-        <div class="emo"><button data-e="👍">👍</button><button data-e="❤️">❤️</button><button data-e="😂">😂</button><button data-e="😮">😮</button><button data-e="😢">😢</button><button data-e="🔥">🔥</button></div>
-        <div class="acts2"><button id="bReply">Ответить</button><button id="bCopy">Копировать</button><button id="bEdit" hidden>Править</button><button id="bDel" hidden>Удалить</button><button id="bX">Закрыть</button></div>
+      <div id="bar" class="pop" hidden>
+        <div id="popBox" class="popbox">
+          <div class="emo"><button data-e="👍">👍</button><button data-e="❤️">❤️</button><button data-e="😂">😂</button><button data-e="😮">😮</button><button data-e="😢">😢</button><button data-e="🔥">🔥</button></div>
+          <div class="acts2"><button id="bReply">Ответить</button><button id="bCopy">Копировать</button><button id="bEdit" hidden>Править</button><button id="bDel" hidden>Удалить</button><button id="bX" hidden>Закрыть</button></div>
+        </div>
       </div>
       <div class="comp" id="comp">
         <button id="attach" class="ib" aria-label="Прикрепить фото"><svg viewBox="0 0 24 24" width="24" height="24" fill="none"><path d="M21 12.5l-8.5 8.5a5.5 5.5 0 01-7.8-7.8l9-9a3.7 3.7 0 015.2 5.2l-9 9a1.8 1.8 0 01-2.6-2.6l8.2-8.2" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
@@ -351,7 +369,7 @@ function renderMsgs(keep){
       var im=el("img","pic");im.alt="Фото";
       media(m.media).then(function(u){im.src=u}).catch(function(){});
       im.onload=function(){if(!keep)box.scrollTop=box.scrollHeight};
-      im.onclick=function(ev){ev.stopPropagation();if(im.src)view(im.src)};
+      im.onclick=function(ev){ev.stopPropagation();if(lpFired){lpFired=false;return}if(im.src)view(im.src)};
       b.appendChild(im);if(m.cap)b.appendChild(el("div","tx",m.cap));
     }else if(m.k==="voice")b.appendChild(voice(m));
     else b.appendChild(el("div","tx",m.t));
@@ -362,7 +380,15 @@ function renderMsgs(keep){
       Object.keys(cnt).forEach(function(k){var ch=el("span","rc"+(cnt[k].me?" mine":""),k+" "+cnt[k].n);ch.onclick=function(ev){ev.stopPropagation();react(m,k)};rw.appendChild(ch)});
       b.appendChild(rw);
     }
-    b.onclick=function(){sel=(sel===m.id?null:m.id);renderMsgs(true);renderBar()};
+    b.setAttribute("data-id",m.id);
+    b.addEventListener("pointerdown",function(ev){
+      if(ev.pointerType==="mouse"&&ev.button!==0)return;
+      lpFired=false;b._x=ev.clientX;b._y=ev.clientY;clearTimeout(lp);
+      lp=setTimeout(function(){if(m.deleted)return;if(navigator.vibrate)navigator.vibrate(12);openPop(m,b)},380);
+    });
+    b.addEventListener("pointermove",function(ev){if(Math.abs(ev.clientX-b._x)>10||Math.abs(ev.clientY-b._y)>10)clearTimeout(lp)});
+    ["pointerup","pointercancel","pointerleave"].forEach(function(n){b.addEventListener(n,function(){clearTimeout(lp)})});
+    b.addEventListener("contextmenu",function(ev){ev.preventDefault();clearTimeout(lp);if(!m.deleted)openPop(m,b)});
     box.appendChild(b);
   });
   fresh=null;
@@ -372,6 +398,11 @@ function renderBar(){
   var m=selMsg();
   $("bar").hidden=!sel||!m||!!m.deleted;
   if(m){$("bDel").hidden=!m.me;$("bEdit").hidden=!(m.me&&!m.k)}
+  if(!$("bar").hidden){
+    var mine=(m.rx||[]).filter(function(x){return x.user===state.me.id})[0];
+    for(var i=0;i<eb.length;i++)eb[i].classList.toggle("on",!!mine&&mine.emoji===eb[i].getAttribute("data-e"));
+    placePop();
+  }
   $("rep").hidden=!(rep||editing);
   if(editing)$("repT").textContent="Редактирование сообщения";
   else if(rep)$("repT").textContent="Ответ: "+rep.n+" — "+rep.t;
@@ -436,7 +467,23 @@ $("pSave").onclick=function(){
   if(!n){$("pErr").textContent="Введите имя";return}
   api("/api/me",{method:"PUT",body:{name:n,bio:b,avatar:pend}}).then(function(r){state.me=r;$("prof").hidden=true;renderMe()}).catch(function(e){$("pErr").textContent=e.message});
 };
-var bq={},bp={},pl={},cur=null,rec=null,pend=0,editing=null;
+var bq={},bp={},pl={},cur=null,rec=null,pend=0,editing=null,lp=null,lpFired=false,popT=0;
+function openPop(m,node){lpFired=true;popT=now();sel=m.id;if(node)node.classList.add("sel");renderBar()}
+function placePop(){
+  if($("bar").hidden)return;
+  var els=$("msgs").querySelectorAll(".m"),t=null;
+  for(var i=0;i<els.length;i++)if(els[i].getAttribute("data-id")===String(sel)){t=els[i];break}
+  if(!t)return;
+  var box=$("popBox"),cr=$("chat").getBoundingClientRect(),r=t.getBoundingClientRect(),bw=box.offsetWidth,bh=box.offsetHeight,me=t.classList.contains("me");
+  var left=me?r.right-cr.left-bw:r.left-cr.left;
+  left=Math.max(8,Math.min(left,cr.width-bw-8));
+  var top=r.top-cr.top-bh-8,above=true;
+  if(top<60){top=r.bottom-cr.top+8;above=false}
+  if(top+bh>cr.height-8)top=Math.max(60,cr.height-bh-8);
+  box.style.left=left+"px";box.style.top=top+"px";
+  box.style.setProperty("--o",(above?"bottom":"top")+" "+(me?"right":"left"));
+}
+$("bar").onclick=function(e){if(e.target===this&&now()-popT>400){sel=null;renderMsgs(true);renderBar()}};
 function findMsg(id){for(var i=0;i<state.chats.length;i++){var l=state.chats[i].msgs;for(var j=0;j<l.length;j++)if(l[j].id===id)return l[j]}return null}
 function react(m,e){
   var mine=(m.rx||[]).filter(function(x){return x.user===state.me.id})[0];
