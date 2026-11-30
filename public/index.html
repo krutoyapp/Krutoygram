@@ -25,7 +25,7 @@ body{position:fixed;inset:0;width:100%;max-width:100%;height:100%;margin:0;overf
 body{background:var(--side);color:var(--text);font:400 15px/1.4 Roboto,"Segoe UI",system-ui,sans-serif}
 button,input{font:inherit;color:inherit}
 button{cursor:pointer}
-.app{position:fixed;left:var(--vl,0px);width:var(--vw,100%);top:var(--vt,0px);height:var(--vh,100%);display:grid;grid-template-columns:360px 1fr;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+.app{position:fixed;left:var(--vl,0px);width:var(--vw,100%);top:var(--vt,0px);height:var(--vh,100%);display:grid;grid-template-columns:360px 1fr;padding-top:max(env(safe-area-inset-top,0px),var(--sat,0px));padding-bottom:env(safe-area-inset-bottom,0px)}
 .side{display:flex;flex-direction:column;min-height:0;background:var(--side);border-right:1px solid var(--line)}
 .sh{display:flex;align-items:center;gap:8px;padding:8px 12px}
 .ib{border:0;background:none;width:40px;height:40px;border-radius:50%;display:grid;place-items:center;color:var(--muted);flex:none}
@@ -129,7 +129,7 @@ button:active{transform:scale(.92)}
 .scrim{position:fixed;left:var(--vl,0px);width:var(--vw,100%);top:var(--vt,0px);height:var(--vh,100%);background:rgba(0,0,0,.5);display:grid;place-items:center;padding:16px;z-index:5;overflow-y:auto}
 .scrim[hidden]{display:none}
 .scrim.left{place-items:stretch start;padding:0}
-.drawer{width:300px;max-width:85%;background:var(--side);display:flex;flex-direction:column;padding-top:env(safe-area-inset-top,0px)}
+.drawer{width:300px;max-width:85%;background:var(--side);display:flex;flex-direction:column;padding-top:max(env(safe-area-inset-top,0px),var(--sat,0px))}
 .dp{padding:20px 20px 14px;background:var(--accent);color:#fff}
 .dp .av{width:64px;height:64px;font-size:26px;margin-bottom:10px}
 .dn{font-weight:500;font-size:17px}.du{opacity:.85;font-size:14px}
@@ -534,10 +534,19 @@ $("recX").onclick=function(){stopRec(false)};
 $("view").onclick=function(){this.hidden=true};
 
 /* Клавиатура: подгоняем окно под видимую область экрана (важно для iPhone и iPad) */
-var vv=window.visualViewport;
+var vv=window.visualViewport,baseDiff=0;
+(function(){
+  var sa=document.createElement("div");
+  sa.style.cssText="position:fixed;top:0;left:0;visibility:hidden;padding-top:env(safe-area-inset-top,0px)";
+  document.body.appendChild(sa);var px=sa.offsetHeight;document.body.removeChild(sa);
+  var sd=window.navigator.standalone===true||(window.matchMedia&&matchMedia("(display-mode: standalone)").matches);
+  if(sd&&px===0&&/iPhone/.test(navigator.userAgent)&&Math.max(screen.width,screen.height)>=812)document.documentElement.style.setProperty("--sat","50px");
+})();
 function fit(){
   var st=document.documentElement.style,h=vv?vv.height:window.innerHeight,t=vv?vv.offsetTop:0,l=vv?vv.offsetLeft:0,wd=vv?vv.width:window.innerWidth;
-  var kb=window.innerHeight-h>80;
+  var fi=/^(INPUT|TEXTAREA)$/.test((document.activeElement||{}).tagName||"");
+  if(!fi)baseDiff=window.innerHeight-h;
+  var kb=fi&&window.innerHeight-h-baseDiff>100;
   if(kb){st.setProperty("--vh",h+"px");st.setProperty("--vt",t+"px");st.setProperty("--vl",l+"px");st.setProperty("--vw",wd+"px")}
   else{["--vh","--vt","--vl","--vw"].forEach(function(n){st.removeProperty(n)})}
   document.documentElement.classList.toggle("kb",kb);
