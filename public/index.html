@@ -306,10 +306,10 @@ function connect(){
       if(e.type==="edit"){m.t=e.text;m.cap=e.text;m.edited=1}
       else if(e.type==="del"){m.deleted=1;m.t="Сообщение удалено";m.k="";m.media=0;m.reply=null;m.rx=[]}
       else{m.rx=(m.rx||[]).filter(function(x){return x.user!==e.user});if(e.emoji)m.rx.push({user:e.user,emoji:e.emoji})}
-      render();
+      render(true);
     }else if(e.type==="read"){
       c=chat("p"+e.by);if(!c)return;
-      c.msgs.forEach(function(x){if(x.me)x.r=1});render();
+      c.msgs.forEach(function(x){if(x.me)x.r=1});render(true);
     }
   };
   var mine=ws;ws.onclose=function(){if(token&&ws===mine)setTimeout(connect,2000)};
@@ -357,7 +357,7 @@ function renderTop(){
   s.textContent=typing[c.id]?"печатает…":"@"+c.username+(c.online?" · в сети":"");
 }
 function renderMsgs(keep){
-  var c=chat(state.active),box=$("msgs"),top=box.scrollTop;if(!c)return;
+  var c=chat(state.active),box=$("msgs"),fb=box.scrollHeight-box.scrollTop-box.clientHeight;if(!c)return;
   box.textContent="";
   if(!c.msgs.length)box.appendChild(el("div","day","Напишите первое сообщение"));
   var ld="";
@@ -367,8 +367,9 @@ function renderMsgs(keep){
     if(m.reply){var qq=el("div","q");qq.appendChild(el("b",null,m.reply.from===state.me.id?"Вы":c.name));qq.appendChild(el("div",null,m.reply.text));b.appendChild(qq)}
     if(m.k==="img"){
       var im=el("img","pic");im.alt="Фото";
+      var dm=dims[m.media];if(dm&&dm.w){im.style.minHeight="0";im.style.aspectRatio=dm.w+"/"+dm.h}
       media(m.media).then(function(u){im.src=u}).catch(function(){});
-      im.onload=function(){if(!keep)box.scrollTop=box.scrollHeight};
+      im.onload=function(){dims[m.media]={w:im.naturalWidth,h:im.naturalHeight};if(!keep)box.scrollTop=box.scrollHeight};
       im.onclick=function(ev){ev.stopPropagation();if(lpFired){lpFired=false;return}if(im.src)view(im.src)};
       b.appendChild(im);if(m.cap)b.appendChild(el("div","tx",m.cap));
     }else if(m.k==="voice")b.appendChild(voice(m));
@@ -392,7 +393,7 @@ function renderMsgs(keep){
     box.appendChild(b);
   });
   fresh=null;
-  box.scrollTop=keep?top:box.scrollHeight;
+  box.scrollTop=keep?Math.max(0,box.scrollHeight-box.clientHeight-fb):box.scrollHeight;
 }
 function renderBar(){
   var m=selMsg();
@@ -407,12 +408,12 @@ function renderBar(){
   if(editing)$("repT").textContent="Редактирование сообщения";
   else if(rep)$("repT").textContent="Ответ: "+rep.n+" — "+rep.t;
 }
-function render(){
+function render(keep){
   var c=chat(state.active);
   document.body.classList.toggle("open",!!c);
   $("chat").hidden=!c;$("empty").hidden=!!c;
   renderList();
-  if(c){renderTop();renderMsgs();renderBar()}
+  if(c){renderTop();renderMsgs(keep);renderBar()}
 }
 function open(id){
   state.active=id;sel=null;rep=null;if(editing){editing=null;$("text").value="";$("comp").classList.remove("has")}var c=chat(id);
@@ -428,7 +429,7 @@ function send(){
     var ec=chat(state.active),et=$("text").value.trim(),em=ec&&ec.msgs.filter(function(x){return x.id===editing})[0];
     if(!et)return;
     if(em&&et!==em.t){em.t=et;em.cap=et;em.edited=1;wsSend({type:"edit",id:editing,text:et})}
-    editing=null;$("text").value="";$("comp").classList.remove("has");render();return;
+    editing=null;$("text").value="";$("comp").classList.remove("has");render(true);return;
   }
   var c=chat(state.active),inp=$("text"),t=inp.value.trim();
   if(!c||!t)return;
@@ -449,7 +450,7 @@ $("q").oninput=function(){
 $("text").oninput=function(){$("comp").classList.toggle("has",!!this.value.trim());var c=chat(state.active);if(c&&now()-(c.tsent||0)>2000){c.tsent=now();wsSend({type:"typing",to:c.peer})}};
 $("bReply").onclick=function(){var m=selMsg(),c=chat(state.active);if(!m)return;rep={id:m.id,from:m.me?state.me.id:c.peer,n:m.me?"Вы":c.name,t:m.t.slice(0,80)};sel=null;renderMsgs(true);renderBar();$("text").focus()};
 $("bCopy").onclick=function(){var m=selMsg();try{if(m)navigator.clipboard.writeText(m.t)}catch(e){}sel=null;renderMsgs(true);renderBar()};
-$("bDel").onclick=function(){var m=selMsg();if(!m||!m.me)return;m.deleted=1;m.t="Сообщение удалено";m.k="";m.media=0;m.reply=null;m.rx=[];wsSend({type:"del",id:m.id});sel=null;render()};
+$("bDel").onclick=function(){var m=selMsg();if(!m||!m.me)return;m.deleted=1;m.t="Сообщение удалено";m.k="";m.media=0;m.reply=null;m.rx=[];wsSend({type:"del",id:m.id});sel=null;render(true)};
 $("bX").onclick=function(){sel=null;renderMsgs(true);renderBar()};
 $("repX").onclick=function(){rep=null;if(editing){editing=null;$("text").value="";$("comp").classList.remove("has")}renderBar()};
 
@@ -467,7 +468,7 @@ $("pSave").onclick=function(){
   if(!n){$("pErr").textContent="Введите имя";return}
   api("/api/me",{method:"PUT",body:{name:n,bio:b,avatar:pend}}).then(function(r){state.me=r;$("prof").hidden=true;renderMe()}).catch(function(e){$("pErr").textContent=e.message});
 };
-var bq={},bp={},pl={},cur=null,rec=null,pend=0,editing=null,lp=null,lpFired=false,popT=0;
+var bq={},bp={},pl={},cur=null,rec=null,pend=0,editing=null,lp=null,lpFired=false,popT=0,dims={};
 function openPop(m,node){lpFired=true;popT=now();sel=m.id;if(node)node.classList.add("sel");renderBar()}
 function placePop(){
   if($("bar").hidden)return;
@@ -489,7 +490,7 @@ function react(m,e){
   var mine=(m.rx||[]).filter(function(x){return x.user===state.me.id})[0];
   m.rx=(m.rx||[]).filter(function(x){return x.user!==state.me.id});
   if(!mine||mine.emoji!==e)m.rx.push({user:state.me.id,emoji:e});
-  wsSend({type:"react",id:m.id,emoji:e});render();
+  wsSend({type:"react",id:m.id,emoji:e});renderMsgs(true);renderBar();
 }
 $("bEdit").onclick=function(){var m=selMsg();if(!m||!m.me||m.k)return;editing=m.id;rep=null;sel=null;$("text").value=m.t;$("comp").classList.add("has");renderMsgs(true);renderBar();$("text").focus()};
 var eb=document.querySelectorAll("#bar .emo button");
@@ -581,7 +582,7 @@ $("recX").onclick=function(){stopRec(false)};
 $("view").onclick=function(){this.hidden=true};
 
 /* Клавиатура: подгоняем окно под видимую область экрана (важно для iPhone и iPad) */
-var vv=window.visualViewport,baseDiff=0;
+var vv=window.visualViewport,baseDiff=0,inKb=false;
 (function(){
   var sa=document.createElement("div");
   sa.style.cssText="position:fixed;top:0;left:0;visibility:hidden;padding-top:env(safe-area-inset-top,0px)";
@@ -598,6 +599,8 @@ function fit(){
   else{["--vh","--vt","--vl","--vw"].forEach(function(n){st.removeProperty(n)})}
   document.documentElement.classList.toggle("kb",kb);
   if(document.activeElement===$("text")){var b=$("msgs");b.scrollTop=b.scrollHeight}
+  inKb=kb;
+  if(!kb&&(window.scrollY||(vv&&vv.offsetTop)))window.scrollTo(0,0);
 }
 function fitSoon(){fit();setTimeout(fit,120);setTimeout(fit,350)}
 if(vv){vv.addEventListener("resize",fit);vv.addEventListener("scroll",fit)}
@@ -606,8 +609,12 @@ document.addEventListener("focusin",function(e){
   fitSoon();var t=e.target;
   if(t&&t.closest&&t.closest(".card"))setTimeout(function(){t.scrollIntoView({block:"center",behavior:"smooth"})},350);
 });
-document.addEventListener("focusout",fitSoon);
-window.addEventListener("scroll",function(){if(window.scrollX)window.scrollTo(0,window.scrollY)});
+document.addEventListener("focusout",function(){
+  fitSoon();
+  setTimeout(function(){if(!inKb)window.scrollTo(0,0)},100);
+  setTimeout(function(){if(!inKb)window.scrollTo(0,0)},400);
+});
+window.addEventListener("scroll",function(){if(window.scrollX||(!inKb&&window.scrollY))window.scrollTo(0,0)});
 /* Уведомления: service worker и подписка */
 var swReg=null;
 if("serviceWorker" in navigator)navigator.serviceWorker.register("/sw.js").then(function(r){swReg=r;pushState()}).catch(function(){});
