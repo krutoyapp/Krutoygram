@@ -96,6 +96,14 @@ button{cursor:pointer}
 .pav button{border:0;background:none;color:var(--accent);font-weight:500;padding:6px}
 .toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:rgba(0,0,0,.78);color:#fff;padding:8px 14px;border-radius:99px;font-size:14px;z-index:9}
 .card{max-height:100%;overflow-y:auto}
+#bar{flex-direction:column;align-items:stretch;gap:2px}
+.emo{display:flex;justify-content:space-around}
+.emo button{font-size:26px;padding:2px 6px}
+.acts2{display:flex;flex-wrap:wrap;justify-content:space-around}
+.m.dl .tx{font-style:italic;opacity:.65}
+.rxs{width:100%;display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}
+.rc{background:rgba(0,0,0,.08);border-radius:99px;padding:1px 8px;font-size:13px;cursor:pointer}
+.rc.mine{background:var(--accent);color:#fff}
 .hello{display:flex;flex-direction:column;align-items:center;gap:2px;font-size:22px;margin-bottom:4px}
 .hello img{width:88px;height:auto;transform-origin:60% 85%;animation:wave 2.2s ease-in-out infinite}
 @keyframes wave{0%,60%,100%{transform:rotate(0)}10%{transform:rotate(14deg)}20%{transform:rotate(-8deg)}30%{transform:rotate(14deg)}40%{transform:rotate(-4deg)}50%{transform:rotate(10deg)}}
@@ -164,7 +172,10 @@ body.open .main{display:flex}
       </header>
       <div id="msgs" class="msgs"></div>
       <div id="rep" class="bar" hidden><span id="repT"></span><button id="repX">Отмена</button></div>
-      <div id="bar" class="bar" hidden><button id="bReply" hidden>Ответить</button><button id="bCopy">Копировать</button><button id="bDel" hidden>Удалить</button><span></span><button id="bX">Закрыть</button></div>
+      <div id="bar" class="bar" hidden>
+        <div class="emo"><button data-e="👍">👍</button><button data-e="❤️">❤️</button><button data-e="😂">😂</button><button data-e="😮">😮</button><button data-e="😢">😢</button><button data-e="🔥">🔥</button></div>
+        <div class="acts2"><button id="bReply">Ответить</button><button id="bCopy">Копировать</button><button id="bEdit" hidden>Править</button><button id="bDel" hidden>Удалить</button><button id="bX">Закрыть</button></div>
+      </div>
       <div class="comp" id="comp">
         <button id="attach" class="ib" aria-label="Прикрепить фото"><svg viewBox="0 0 24 24" width="24" height="24" fill="none"><path d="M21 12.5l-8.5 8.5a5.5 5.5 0 01-7.8-7.8l9-9a3.7 3.7 0 015.2 5.2l-9 9a1.8 1.8 0 01-2.6-2.6l8.2-8.2" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
         <div class="inw"><input id="text" placeholder="Сообщение" autocomplete="off"></div>
@@ -247,7 +258,9 @@ function peerChat(u){
   c={id:"p"+u.id,peer:u.id,name:u.name,username:u.username,avatar:u.avatar||0,online:!!u.online,unread:0,msgs:[],loaded:false};
   state.chats.push(c);return c;
 }
-function msgOf(m,c){return{id:m.id,me:m.from!==c.peer,t:m.kind==="img"?"📷 Фото":m.kind==="voice"?"🎤 Голосовое":m.text,ts:m.ts,r:m.read,k:m.kind||"",media:m.media||0,dur:m.dur||0,cap:m.text||""}}
+function msgOf(m,c){
+  return{id:m.id,me:m.from!==c.peer,t:m.deleted?"Сообщение удалено":m.kind==="img"?"📷 Фото":m.kind==="voice"?"🎤 Голосовое":m.text,ts:m.ts,r:m.read,k:m.kind||"",media:m.media||0,dur:m.dur||0,cap:m.text||"",reply:m.reply||null,edited:m.edited||0,deleted:m.deleted||0,rx:m.reactions||[]};
+}
 function wsSend(o){if(ws&&ws.readyState===1)ws.send(JSON.stringify(o))}
 /* Связь с сервером Cloudflare по WebSocket */
 function connect(){
@@ -270,6 +283,12 @@ function connect(){
       c=chat("p"+e.from);if(!c)return;
       typing[c.id]=true;renderTop();renderList();clearTimeout(c.tt);
       c.tt=setTimeout(function(){typing[c.id]=false;renderTop();renderList()},3000);
+    }else if(e.type==="edit"||e.type==="del"||e.type==="react"){
+      m=findMsg(e.id);if(!m)return;
+      if(e.type==="edit"){m.t=e.text;m.cap=e.text;m.edited=1}
+      else if(e.type==="del"){m.deleted=1;m.t="Сообщение удалено";m.k="";m.media=0;m.reply=null;m.rx=[]}
+      else{m.rx=(m.rx||[]).filter(function(x){return x.user!==e.user});if(e.emoji)m.rx.push({user:e.user,emoji:e.emoji})}
+      render();
     }else if(e.type==="read"){
       c=chat("p"+e.by);if(!c)return;
       c.msgs.forEach(function(x){if(x.me)x.r=1});render();
@@ -326,8 +345,8 @@ function renderMsgs(keep){
   var ld="";
   c.msgs.forEach(function(m){
     var d=day(m.ts);if(d!==ld){box.appendChild(el("div","day",d));ld=d}
-    var b=el("div","m"+(m.me?" me":"")+(m.id===sel?" sel":"")+(m.id===fresh?" new":""));
-    if(m.q){var qq=el("div","q");qq.appendChild(el("b",null,m.q.n));qq.appendChild(el("div",null,m.q.t));b.appendChild(qq)}
+    var b=el("div","m"+(m.me?" me":"")+(m.id===sel?" sel":"")+(m.id===fresh?" new":"")+(m.deleted?" dl":""));
+    if(m.reply){var qq=el("div","q");qq.appendChild(el("b",null,m.reply.from===state.me.id?"Вы":c.name));qq.appendChild(el("div",null,m.reply.text));b.appendChild(qq)}
     if(m.k==="img"){
       var im=el("img","pic");im.alt="Фото";
       media(m.media).then(function(u){im.src=u}).catch(function(){});
@@ -336,7 +355,13 @@ function renderMsgs(keep){
       b.appendChild(im);if(m.cap)b.appendChild(el("div","tx",m.cap));
     }else if(m.k==="voice")b.appendChild(voice(m));
     else b.appendChild(el("div","tx",m.t));
-    b.appendChild(el("span","f",hm(m.ts)+(m.me?" "+tick(m):"")));
+    b.appendChild(el("span","f",(m.edited?"изм. ":"")+hm(m.ts)+(m.me?" "+tick(m):"")));
+    if(m.rx&&m.rx.length){
+      var rw=el("div","rxs"),cnt={};
+      m.rx.forEach(function(x){var o=cnt[x.emoji]||(cnt[x.emoji]={n:0,me:false});o.n++;if(x.user===state.me.id)o.me=true});
+      Object.keys(cnt).forEach(function(k){var ch=el("span","rc"+(cnt[k].me?" mine":""),k+" "+cnt[k].n);ch.onclick=function(ev){ev.stopPropagation();react(m,k)};rw.appendChild(ch)});
+      b.appendChild(rw);
+    }
     b.onclick=function(){sel=(sel===m.id?null:m.id);renderMsgs(true);renderBar()};
     box.appendChild(b);
   });
@@ -344,8 +369,12 @@ function renderMsgs(keep){
   box.scrollTop=keep?top:box.scrollHeight;
 }
 function renderBar(){
-  $("bar").hidden=!sel;$("rep").hidden=!rep;
-  if(rep)$("repT").textContent="Ответ: "+rep.n+" — "+rep.t;
+  var m=selMsg();
+  $("bar").hidden=!sel||!m||!!m.deleted;
+  if(m){$("bDel").hidden=!m.me;$("bEdit").hidden=!(m.me&&!m.k)}
+  $("rep").hidden=!(rep||editing);
+  if(editing)$("repT").textContent="Редактирование сообщения";
+  else if(rep)$("repT").textContent="Ответ: "+rep.n+" — "+rep.t;
 }
 function render(){
   var c=chat(state.active);
@@ -355,7 +384,7 @@ function render(){
   if(c){renderTop();renderMsgs();renderBar()}
 }
 function open(id){
-  state.active=id;sel=null;rep=null;var c=chat(id);
+  state.active=id;sel=null;rep=null;if(editing){editing=null;$("text").value="";$("comp").classList.remove("has")}var c=chat(id);
   if(c){
     c.unread=0;wsSend({type:"read",with:c.peer});
     if(!c.loaded)api("/api/messages?with="+c.peer).then(function(r){c.msgs=r.msgs.map(function(m){return msgOf(m,c)});c.loaded=true;c.online=r.peer.online;if(state.active===c.id)render()}).catch(function(){});
@@ -364,11 +393,18 @@ function open(id){
 }
 function send(){
   if(rec){stopRec(true);return}
+  if(editing){
+    var ec=chat(state.active),et=$("text").value.trim(),em=ec&&ec.msgs.filter(function(x){return x.id===editing})[0];
+    if(!et)return;
+    if(em&&et!==em.t){em.t=et;em.cap=et;em.edited=1;wsSend({type:"edit",id:editing,text:et})}
+    editing=null;$("text").value="";$("comp").classList.remove("has");render();return;
+  }
   var c=chat(state.active),inp=$("text"),t=inp.value.trim();
   if(!c||!t)return;
-  var m={id:uid(),tmp:uid(),me:true,t:t,ts:now()};
-  fresh=m.id;c.msgs.push(m);inp.value="";$("comp").classList.remove("has");render();inp.focus();
-  wsSend({type:"send",to:c.peer,text:t,tmp:m.tmp});
+  var m={id:uid(),tmp:uid(),me:true,t:t,ts:now(),cap:t},rp=rep;
+  if(rp)m.reply={id:rp.id,from:rp.from,text:rp.t};
+  rep=null;fresh=m.id;c.msgs.push(m);inp.value="";$("comp").classList.remove("has");render();inp.focus();
+  wsSend({type:"send",to:c.peer,text:t,tmp:m.tmp,reply:rp?rp.id:0});
 }
 function selMsg(){var c=chat(state.active);return c&&c.msgs.filter(function(m){return m.id===sel})[0]}
 $("send").onclick=send;
@@ -380,11 +416,11 @@ $("q").oninput=function(){
   st=setTimeout(function(){api("/api/search?q="+encodeURIComponent(s)).then(function(r){found=r.users;renderList()}).catch(function(){})},250);
 };
 $("text").oninput=function(){$("comp").classList.toggle("has",!!this.value.trim());var c=chat(state.active);if(c&&now()-(c.tsent||0)>2000){c.tsent=now();wsSend({type:"typing",to:c.peer})}};
-$("bReply").onclick=function(){var m=selMsg(),c=chat(state.active);if(!m)return;rep={n:m.me?"Вы":c.name,t:m.t.slice(0,80)};sel=null;renderMsgs(true);renderBar();$("text").focus()};
+$("bReply").onclick=function(){var m=selMsg(),c=chat(state.active);if(!m)return;rep={id:m.id,from:m.me?state.me.id:c.peer,n:m.me?"Вы":c.name,t:m.t.slice(0,80)};sel=null;renderMsgs(true);renderBar();$("text").focus()};
 $("bCopy").onclick=function(){var m=selMsg();try{if(m)navigator.clipboard.writeText(m.t)}catch(e){}sel=null;renderMsgs(true);renderBar()};
-$("bDel").onclick=function(){var c=chat(state.active);if(!c)return;c.msgs=c.msgs.filter(function(m){return m.id!==sel});sel=null;save();render()};
+$("bDel").onclick=function(){var m=selMsg();if(!m||!m.me)return;m.deleted=1;m.t="Сообщение удалено";m.k="";m.media=0;m.reply=null;m.rx=[];wsSend({type:"del",id:m.id});sel=null;render()};
 $("bX").onclick=function(){sel=null;renderMsgs(true);renderBar()};
-$("repX").onclick=function(){rep=null;renderBar()};
+$("repX").onclick=function(){rep=null;if(editing){editing=null;$("text").value="";$("comp").classList.remove("has")}renderBar()};
 
 function renderMe(){var m=state.me;av($("dAv"),m.name,m.username||m.name,m.avatar);$("dName").textContent=m.name;$("dUser").textContent=m.username?"@"+m.username:"юзернейм не задан"}
 $("menu").onclick=function(){renderMe();pushState();$("drawer").hidden=false};
@@ -400,7 +436,17 @@ $("pSave").onclick=function(){
   if(!n){$("pErr").textContent="Введите имя";return}
   api("/api/me",{method:"PUT",body:{name:n,bio:b,avatar:pend}}).then(function(r){state.me=r;$("prof").hidden=true;renderMe()}).catch(function(e){$("pErr").textContent=e.message});
 };
-var bq={},bp={},pl={},cur=null,rec=null,pend=0;
+var bq={},bp={},pl={},cur=null,rec=null,pend=0,editing=null;
+function findMsg(id){for(var i=0;i<state.chats.length;i++){var l=state.chats[i].msgs;for(var j=0;j<l.length;j++)if(l[j].id===id)return l[j]}return null}
+function react(m,e){
+  var mine=(m.rx||[]).filter(function(x){return x.user===state.me.id})[0];
+  m.rx=(m.rx||[]).filter(function(x){return x.user!==state.me.id});
+  if(!mine||mine.emoji!==e)m.rx.push({user:state.me.id,emoji:e});
+  wsSend({type:"react",id:m.id,emoji:e});render();
+}
+$("bEdit").onclick=function(){var m=selMsg();if(!m||!m.me||m.k)return;editing=m.id;rep=null;sel=null;$("text").value=m.t;$("comp").classList.add("has");renderMsgs(true);renderBar();$("text").focus()};
+var eb=document.querySelectorAll("#bar .emo button");
+for(var ei=0;ei<eb.length;ei++)eb[ei].onclick=function(){var m=selMsg();if(m&&!m.deleted)react(m,this.getAttribute("data-e"));sel=null;renderMsgs(true);renderBar()};
 function media(id){
   if(bp[id])return bp[id];
   return bp[id]=fetch("/api/media/"+id,{headers:{authorization:"Bearer "+token}}).then(function(r){if(!r.ok)throw 0;return r.blob()}).then(function(b){return bq[id]=URL.createObjectURL(b)}).catch(function(e){delete bp[id];throw e});
